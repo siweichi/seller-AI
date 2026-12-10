@@ -5,10 +5,6 @@
         <h1>Listing 文案助手</h1>
         <p>基于自家 SKU、品牌卖点与竞品洞察，生成可审计的 Amazon Listing 文案。</p>
       </div>
-      <div class="head-actions">
-        <button class="btn" :disabled="!output" @click="clearResult">清空结果</button>
-        <button class="btn" :disabled="!output" @click="copy">复制结果</button>
-      </div>
     </div>
 
     <div class="grid">
@@ -18,31 +14,47 @@
           <div class="form-row">
             <label>
               <span>SKU</span>
-              <select v-model="selectedSku" @change="syncContext">
+              <select v-model="selectedSku" @change="onSkuChange">
                 <option v-for="s in skus" :key="s.sku" :value="s.sku">{{ s.sku }} · {{ s.productName }}</option>
               </select>
             </label>
             <label>
               <span>站点</span>
-              <input :value="currentSku?.marketplace || 'US'" readonly />
+              <select v-model="selectedMarketplace" @change="refreshPrompt">
+                <option v-for="m in marketplaces" :key="m.code" :value="m.code">{{ m.label }}</option>
+              </select>
+            </label>
+            <label>
+              <span>模型</span>
+              <select v-model="selectedModel" @change="refreshPrompt">
+                <option value="qwen">通义千问 qwen4-max</option>
+                <option value="deepseek">DeepSeek</option>
+              </select>
             </label>
           </div>
 
           <div class="field">
-            <span class="field-label">参考竞品</span>
-            <div class="competitor-list">
-              <label v-for="c in competitors" :key="c.asin" class="check" :class="{ on: selectedCompetitors.includes(c.asin) }">
-                <input type="checkbox" :value="c.asin" v-model="selectedCompetitors" @change="syncContext" />
-                <b>{{ c.asin }}</b>
-                <small>{{ c.brand }} · ★{{ c.rating }}</small>
-              </label>
+            <span class="field-label">参考竞品 <em class="hint">（最多 {{ MAX_COMPETITORS }} 个，已选 {{ selectedCompetitors.length }}）</em></span>
+            <div class="competitor-picker">
+              <button type="button" class="picker-toggle" @click="competitorOpen = !competitorOpen">
+                {{ selectedCompetitors.length ? selectedCompetitors.join(', ') : '选择竞品' }} <span class="caret">▾</span>
+              </button>
+              <div v-if="competitorOpen" class="picker-menu">
+                <label v-for="c in competitors" :key="c.asin" class="picker-item" :class="{ disabled: !selectedCompetitors.includes(c.asin) && selectedCompetitors.length >= MAX_COMPETITORS }">
+                  <input type="checkbox" :value="c.asin" v-model="selectedCompetitors" :disabled="!selectedCompetitors.includes(c.asin) && selectedCompetitors.length >= MAX_COMPETITORS" @change="onCompetitorChange" />
+                  <span class="picker-asin">{{ c.asin }}</span>
+                  <small>{{ c.brand }} · ★{{ c.rating }}</small>
+                </label>
+              </div>
+            </div>
+            <div v-if="selectedCompetitors.length" class="chips">
+              <span v-for="asin in selectedCompetitors" :key="asin" class="chip" @click="removeCompetitor(asin)">{{ asin }} <b>×</b></span>
             </div>
           </div>
 
           <div class="field">
-            <span class="field-label">任务描述</span>
-            <textarea v-model="input" rows="4" placeholder="例如：为 SKU LS-2026-081 生成美国站 Listing..." />
-            <button class="link" @click="fillPrompt">填入推荐任务描述</button>
+            <span class="field-label">任务描述 <em class="hint">（根据上面的选择自动生成，每次生成都会重新生成）</em></span>
+            <textarea :value="input" rows="4" readonly />
           </div>
 
           <div class="actions">
@@ -131,28 +143,32 @@
         <section class="card panel">
           <div class="card-title">品牌卖点</div>
           <div v-for="p in brandPoints" :key="p.id" class="point">
-            <b>#{{ p.priority }} {{ p.sellingPoint }}</b>
+            <b>{{ p.sellingPoint }}</b>
             <small>{{ p.proof }}</small>
           </div>
           <div v-if="!brandPoints.length" class="empty small">暂无品牌卖点</div>
         </section>
 
         <section class="card panel">
-          <div class="card-title">竞品洞察</div>
-          <template v-if="competitorDetail">
-            <div class="kv"><span>ASIN</span><b>{{ competitorDetail.competitor.asin }}</b></div>
-            <div class="kv"><span>售价</span><b>${{ competitorDetail.competitor.price }}</b></div>
-            <div class="kv"><span>评分</span><b>★ {{ competitorDetail.competitor.rating }}</b></div>
+          <div class="card-title">竞品洞察 <span class="count-badge">{{ competitorDetails.length }}</span></div>
+          <div v-for="(d, i) in competitorDetails" :key="d.competitor.asin" class="competitor-block">
+            <div class="comp-head">
+              <span class="comp-index">{{ i + 1 }}</span>
+              <b>{{ d.competitor.asin }}</b>
+              <small>{{ d.competitor.brand }}</small>
+            </div>
+            <div class="kv"><span>售价</span><b>${{ d.competitor.price }}</b></div>
+            <div class="kv"><span>评分</span><b>★ {{ d.competitor.rating }}</b></div>
             <div class="sub-title">高频关键词</div>
             <div class="tags">
-              <span v-for="k in competitorDetail.keywords.slice(0, 5)" :key="k.id" class="tag">{{ k.keyword }}</span>
+              <span v-for="k in d.keywords.slice(0, 5)" :key="k.id" class="tag">{{ k.keyword }}</span>
             </div>
             <div class="sub-title">差评痛点</div>
             <div class="pain">
-              <span v-for="r in competitorDetail.negativeReviews.slice(0, 3)" :key="r.id">{{ r.theme }}</span>
+              <span v-for="r in d.negativeReviews.slice(0, 3)" :key="r.id">{{ r.theme }}</span>
             </div>
-          </template>
-          <div v-else class="empty small">请选择竞品</div>
+          </div>
+          <div v-if="!competitorDetails.length" class="empty small">请选择竞品</div>
         </section>
       </aside>
     </div>
@@ -304,12 +320,24 @@ function parseResult(rawText: string): ParsedResult {
   return { intro: introLines.join('\n').trim(), sections }
 }
 
+const MAX_COMPETITORS = 10
+const marketplaces = [
+  { code: 'US', label: '美国站' },
+  { code: 'UK', label: '英国站' },
+  { code: 'DE', label: '德国站' },
+  { code: 'FR', label: '法国站' },
+  { code: 'JP', label: '日本站' }
+]
+
 const skus = ref<any[]>([])
 const competitors = ref<any[]>([])
 const brandPoints = ref<any[]>([])
-const competitorDetail = ref<any>(null)
+const competitorDetails = ref<any[]>([])
 const selectedSku = ref('')
+const selectedMarketplace = ref('US')
+const selectedModel = ref<'qwen' | 'deepseek'>('qwen')
 const selectedCompetitors = ref<string[]>([])
+const competitorOpen = ref(false)
 const input = ref('')
 const output = ref('')
 const error = ref('')
@@ -328,27 +356,59 @@ let controller: AbortController | null = null
 
 const currentSku = computed(() => skus.value.find(s => s.sku === selectedSku.value))
 
+/** 根据当前选择动态生成任务描述，站点/竞品/SKU 变化都会重新拼装 */
 function buildPrompt() {
   const sku = selectedSku.value || 'LS-2026-081'
+  const site = marketplaces.find(m => m.code === selectedMarketplace.value)?.label || '美国站'
   const asins = selectedCompetitors.value.length
-    ? selectedCompetitors.value.join(', ')
-    : 'B0C8X1Q2MZ'
-  return `为 SKU ${sku} 生成美国站 Amazon Listing 英文成稿，包含标题、商品亮点、五点描述、商品描述、后台搜索词。参考竞品 ${asins}，只使用可确认的卖点，禁止编造未确认参数。`
+    ? selectedCompetitors.value.join('、')
+    : '暂无指定竞品'
+  const modelName = selectedModel.value === 'qwen' ? '通义千问' : 'DeepSeek'
+  return `使用 ${modelName} 为 SKU ${sku} 生成${site} Amazon Listing 英文成稿，包含标题、商品亮点、五点描述、商品描述、后台搜索词，每个字段附中文翻译。参考竞品：${asins}（共 ${selectedCompetitors.value.length} 个）。只使用可确认的卖点，禁止编造未确认参数。`
 }
 
-function fillPrompt() {
+/** 选择变化时同步任务描述 */
+function refreshPrompt() {
   input.value = buildPrompt()
 }
 
-async function syncContext() {
+function onSkuChange() {
+  // 切换 SKU 时站点跟随该 SKU 的默认站点，其余选择保留
+  selectedMarketplace.value = currentSku.value?.marketplace || 'US'
+  refreshPrompt()
+  void syncBrandPoints()
+}
+
+function onCompetitorChange() {
+  competitorOpen.value = false
+  refreshPrompt()
+  void syncCompetitorDetails()
+}
+
+function removeCompetitor(asin: string) {
+  selectedCompetitors.value = selectedCompetitors.value.filter(a => a !== asin)
+  refreshPrompt()
+  void syncCompetitorDetails()
+}
+
+async function syncBrandPoints() {
   const sku = currentSku.value
   brandPoints.value = sku
     ? (await listingData.brandPoints(sku.brand)).data
     : []
-  const first = selectedCompetitors.value[0]
-  competitorDetail.value = first
-    ? (await listingData.competitorDetail(first)).data
-    : null
+}
+
+/** 并发加载所有选中竞品的详情（最多 10 个） */
+async function syncCompetitorDetails() {
+  const asins = selectedCompetitors.value.slice(0, MAX_COMPETITORS)
+  const results = await Promise.all(
+    asins.map(asin => listingData.competitorDetail(asin).then(r => r.data).catch(() => null))
+  )
+  competitorDetails.value = results.filter(Boolean)
+}
+
+async function syncContext() {
+  await Promise.all([syncBrandPoints(), syncCompetitorDetails()])
 }
 
 async function loadBase() {
@@ -359,9 +419,12 @@ async function loadBase() {
     ])
     skus.value = skuRes.data
     competitors.value = compRes.data
-    if (skus.value.length) selectedSku.value = skus.value[0].sku
+    if (skus.value.length) {
+      selectedSku.value = skus.value[0].sku
+      selectedMarketplace.value = skus.value[0].marketplace || 'US'
+    }
     if (competitors.value.length) selectedCompetitors.value = [competitors.value[0].asin]
-    input.value = buildPrompt()
+    refreshPrompt()
     await syncContext()
   } catch (e: any) {
     error.value = '加载演示数据失败：' + (e.message || e)
@@ -374,7 +437,9 @@ async function run() {
     streaming.value = false
     return
   }
-  const prompt = input.value.trim() || buildPrompt()
+  // 每次开始生成都根据当前选择重新生成任务描述
+  refreshPrompt()
+  const prompt = input.value.trim()
   output.value = ''
   error.value = ''
   streaming.value = true
@@ -389,7 +454,7 @@ async function run() {
       {
         agentId: 'listing-copy',
         input: prompt,
-        model: 'qwen',
+        model: selectedModel.value,
         params: { kbId: 'kb-product' }
       },
       chunk => { output.value += chunk },
@@ -407,22 +472,6 @@ async function run() {
   }
 }
 
-/** 清空当前生成结果，不做任何会话管理（Listing 为一次性生成任务）。 */
-function clearResult() {
-  controller?.abort()
-  output.value = ''
-  error.value = ''
-  activeStep.value = 0
-}
-
-async function copy() {
-  try {
-    await navigator.clipboard.writeText(output.value)
-  } catch {
-    error.value = '当前环境不支持自动复制'
-  }
-}
-
 onMounted(loadBase)
 </script>
 
@@ -431,24 +480,33 @@ onMounted(loadBase)
 .page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 18px; }
 .page-head h1 { font-size: 20px; margin: 0 0 4px; font-weight: 600; }
 .page-head p { margin: 0; color: #6b7280; font-size: 13px; }
-.head-actions { display: flex; gap: 8px; }
 .grid { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 16px; align-items: start; }
 .card { background: #fff; border: 1px solid #e6e8ef; border-radius: 14px; box-shadow: 0 8px 26px rgba(30,41,59,.05); }
 .config, .result, .panel { padding: 16px 18px; }
 .card-title { font-size: 13px; font-weight: 600; margin-bottom: 12px; }
-.form-row { display: grid; grid-template-columns: 1.6fr .8fr; gap: 12px; margin-bottom: 14px; }
+.form-row { display: grid; grid-template-columns: 1.4fr .7fr .9fr; gap: 12px; margin-bottom: 14px; }
 label { display: block; }
 label > span, .field-label { display: block; font-size: 12px; color: #6b7280; margin-bottom: 6px; }
 select, input, textarea { width: 100%; border: 1px solid #e2e5ec; border-radius: 9px; padding: 9px 11px; font: inherit; font-size: 13px; color: #1b2233; background: #fff; outline: none; }
 select:focus, textarea:focus, input:focus { border-color: #5b6cff; }
 textarea { resize: vertical; line-height: 1.6; }
 .field { margin-bottom: 14px; }
-.competitor-list { display: flex; gap: 8px; flex-wrap: wrap; }
-.check { display: flex; align-items: center; gap: 7px; border: 1px solid #e6e8ef; border-radius: 9px; padding: 7px 10px; cursor: pointer; font-size: 12px; background: #fff; }
-.check.on { border-color: #5b6cff; background: #eef0ff; color: #5b6cff; }
-.check input { width: auto; padding: 0; }
-.check small { color: #98a2b3; }
-.link { border: 0; background: transparent; color: #5b6cff; font-size: 12px; padding: 6px 0 0; }
+.hint { font-style: normal; font-weight: 400; color: #98a2b3; font-size: 11px; }
+/* 竞品下拉多选 */
+.competitor-picker { position: relative; }
+.picker-toggle { width: 100%; text-align: left; border: 1px solid #e2e5ec; border-radius: 9px; padding: 9px 11px; font: inherit; font-size: 13px; color: #1b2233; background: #fff; cursor: pointer; }
+.picker-toggle:hover { border-color: #5b6cff; }
+.caret { float: right; color: #98a2b3; }
+.picker-menu { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; right: 0; max-height: 220px; overflow: auto; background: #fff; border: 1px solid #e2e5ec; border-radius: 9px; box-shadow: 0 10px 28px rgba(30,41,59,.12); padding: 4px; }
+.picker-item { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 7px; cursor: pointer; font-size: 12px; }
+.picker-item:hover { background: #f4f6ff; }
+.picker-item.disabled { opacity: .45; cursor: not-allowed; }
+.picker-item input { width: auto; padding: 0; }
+.picker-asin { font-weight: 500; }
+.picker-item small { color: #98a2b3; margin-left: auto; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.chip { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: #eef0ff; color: #5b6cff; cursor: pointer; }
+.chip b { font-weight: 400; margin-left: 2px; }
 .actions { display: flex; align-items: center; gap: 10px; }
 .btn { border: 1px solid #e2e5ec; background: #fff; color: #1b2233; border-radius: 9px; padding: 8px 13px; font-size: 12px; cursor: pointer; }
 .btn:hover { border-color: #5b6cff; color: #5b6cff; }
@@ -504,6 +562,13 @@ textarea { resize: vertical; line-height: 1.6; }
 .point { padding: 7px 0; border-bottom: 1px dashed #e6e8ef; }
 .point b { display: block; font-size: 12px; font-weight: 500; }
 .point small { display: block; color: #98a2b3; font-size: 11px; }
+.count-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: #eef0ff; color: #5b6cff; font-size: 11px; margin-left: 4px; }
+.competitor-block { padding: 10px 0; border-bottom: 1px dashed #e6e8ef; }
+.competitor-block:last-child { border-bottom: 0; }
+.comp-head { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; }
+.comp-head b { font-size: 12px; font-weight: 600; }
+.comp-head small { color: #98a2b3; font-size: 10px; margin-left: auto; }
+.comp-index { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 5px; background: #f4f6ff; color: #5b6cff; font-size: 10px; font-weight: 600; flex: none; }
 .sub-title { font-size: 11px; color: #6b7280; margin: 10px 0 5px; }
 .tags { display: flex; gap: 5px; flex-wrap: wrap; }
 .tag { font-size: 10px; padding: 3px 7px; border-radius: 999px; background: #eef0ff; color: #5b6cff; }
