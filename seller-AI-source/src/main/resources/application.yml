@@ -1,0 +1,115 @@
+server:
+  port: 8081
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
+
+spring:
+  application:
+    name: spring-ai-knowledge-hub
+  profiles:
+    active: dev
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 20MB
+  ai:
+    # 占位 key：真实 key 通过环境变量注入，业务侧使用 ModelRouterService 显式构造的模型
+    openai:
+      api-key: ${OPENAI_API_KEY:sk-placeholder}
+      base-url: https://api.deepseek.com
+      chat:
+        options:
+          model: deepseek-chat
+          temperature: 0.6
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      chat:
+        options:
+          model: ${OLLAMA_CHAT_MODEL:qwen2.5:7b}
+          temperature: 0.6
+      embedding:
+        options:
+          model: ${OLLAMA_EMBED_MODEL:nomic-embed-text}
+    vectorstore:
+      pgvector:
+        initialize-schema: true
+        table-name: knowledge_vectors
+        dimensions: 768
+        index-type: hnsw
+        distance-type: cosine_distance
+  datasource:
+    url: ${PG_URL:jdbc:postgresql://localhost:5432/knowledge_hub}
+    driver-class-name: org.postgresql.Driver
+    username: ${PG_USER:postgres}
+    password: ${PG_PASSWORD:postgres}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: false
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 3s
+
+app:
+  rag:
+    # auto | ollama | hash
+    embedding-provider: ${RAG_EMBEDDING_PROVIDER:auto}
+    chunk-size: 600
+    chunk-overlap: 100
+    top-k: 6
+    similarity-threshold: 0.05
+    upload-dir: ./data/uploads
+  models:
+    # 文案生成的随机性：越高每次生成差异越大。0.6 偏保守容易重复，0.85 兼顾多样性
+    temperature: ${MODEL_TEMPERATURE:0.85}
+    deepseek:
+      api-key: ${DEEPSEEK_API_KEY:}
+      base-url: https://api.deepseek.com
+      chat-model: ${DEEPSEEK_MODEL:deepseek-chat}
+    qwen:
+      api-key: ${DASHSCOPE_API_KEY:}
+      base-url: https://dashscope.aliyuncs.com/compatible-mode/v1
+      chat-model: ${QWEN_MODEL:qwen-plus}
+    ollama:
+      enabled: true
+    # MCP Server：把 Listing Agent 暴露为 MCP 工具供外部 AI 客户端调用
+    mcp:
+      server:
+        name: listing-agent-mcp
+        instructions: "Amazon Listing 文案生成服务。调用 generate_listing 工具，传入 SKU 编码和竞品 ASIN，返回可直接上架的英文 Listing 成稿及中文翻译。"
+        # 协议：stdio（嵌入式客户端）/ sse（HTTP SSE）/ streamable（Streamable HTTP）
+        protocol: sse
+        # Listing 生成含模型调用，通常 30-60 秒，默认 20s 会超时
+        request-timeout: 120s
+        annotation-scanner:
+          enabled: true
+
+logging:
+  level:
+    com.yue.ai.kb: INFO
+    com.yue.ai.kb.agent.ListingTools: INFO   # 工具调用与 DB 查询日志
+    com.yue.ai.kb.agent.AgentOrchestrator: INFO  # 模型调用日志
+    org.springframework.ai: WARN
+    # 打开这行可看完整 SQL 语句与参数（调试用，生产关闭）
+    # org.springframework.jdbc.datasource.DataSourceUtils: DEBUG
+    org.hibernate.SQL: WARN
+  # 日志文件：按天滚动，保留 7 天，单文件最大 20MB
+  file:
+    name: ${LOG_FILE:./logs/knowledge-hub.log}
+  logback:
+    rollingpolicy:
+      max-file-size: 20MB
+      max-history: 7
+      total-size-cap: 200MB
+  pattern:
+    # 日志前缀带 traceId、时间、级别、线程，便于串联一次请求的全链路日志
+    console: "%d{HH:mm:ss.SSS} %-5level [%thread] %msg%n"
+    file: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] %logger{36} - %msg%n"
